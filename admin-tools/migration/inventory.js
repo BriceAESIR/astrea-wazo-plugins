@@ -11,7 +11,7 @@
 //  - touches de fonction : GET /users/{uuid}/funckeys (une requête par utilisateur).
 // Supposé : les listes /groups, /queues, /switchboards contiennent membres et
 // débordements (forme lue par Call Flow Manager, vérifiée en réel sur les groupes).
-import { S, api, listAll } from '../common/core.js?v=0.40.83';
+import { S, api, listAll } from '../common/core.js?v=0.40.84';
 
 export const I = { tenant: undefined, lists: {}, by: {}, funckeys: {}, warns: [], loadedAt: null };
 
@@ -47,12 +47,13 @@ export const SOURCES = [
   ['parkinglot', '/parkinglots', 'Parkings', 'svc', 'id', 'Parkings d\'appels.'],
   ['paging', '/pagings', 'Paging', 'svc', 'id', 'Groupes d\'appel général (haut-parleur des postes).'],
   ['meeting', '/meetings', 'Réunions', 'svc', 'uuid', 'Salles de réunion Wazo (meetings).'],
+  ['external_app', '/external/apps', 'Applications Wazo (STUN / TURN)', 'svc', 'name', 'Réglages des applications Wazo du tenant (web, bureau, mobile) : serveurs STUN et TURN, comme les règle le Wizard de déploiement de Wazo. Le mot de passe TURN est masqué dans l\'export, sauf option « mots de passe ».'],
   ['moh', '/moh', 'Musiques d\'attente', 'snd', 'uuid', 'Classes de musique d\'attente et leurs fichiers.'],
   ['sound', '/sounds', 'Catégories de sons', 'snd', 'name', 'Catégories de sons du tenant (accueils, SVI…) et liste des fichiers. Les fichiers eux-mêmes ne sont pas dans l\'export du lot 1.'],
 ];
 export const CATEGORIES = { num: 'Contextes et numéros', usr: 'Utilisateurs et postes', rte: 'Routage des appels', out: 'Trunks et appels sortants', svc: 'Services', snd: 'Sons et musiques' };
 // Listes absentes sur certaines stacks ou réservées : pas d'avertissement en tête.
-const OPTIONAL = new Set(['phonenumber', 'meeting', 'skill', 'endpoint_sccp', 'endpoint_custom']);
+const OPTIONAL = new Set(['phonenumber', 'meeting', 'skill', 'endpoint_sccp', 'endpoint_custom', 'external_app']);
 
 // Le portail change de tenant tout de suite (S.tenant) : un chargement terminé
 // après un changement de tenant est abandonné (même règle que Call Flow Manager).
@@ -80,12 +81,13 @@ export async function loadInventory(progress = () => {}) {
   const tenant = S.tenant;
   const warns = [];
   const lists = {};
+  const failed = new Set(); // listes illisibles, même facultatives (contrôles : « illisible » plutôt que « absent »)
   let done = 0;
   const total = SOURCES.length;
   await pool(SOURCES, 6, async ([key, path, label]) => {
     try { lists[key] = key === 'user' ? await loadUsers() : await listAll(path); }
     catch (e) {
-      lists[key] = [];
+      lists[key] = []; failed.add(key);
       if (!OPTIONAL.has(key)) warns.push(`${label} illisibles (${e.status || ''} ${path || '/users'}) : absents de l'inventaire et de l'export.`);
       console.warn('[astrea]', path, e);
     }
@@ -109,7 +111,14 @@ export async function loadInventory(progress = () => {}) {
   if (fkErr) warns.push(`Touches de fonction illisibles pour ${fkErr} utilisateur${fkErr > 1 ? 's' : ''} : absentes de l'export.`);
   if (!sameTenant(tenant)) throw stale();
 
-  I.tenant = tenant; I.lists = lists; I.funckeys = funckeys; I.warns = warns; I.loadedAt = new Date();
+  // Réglages du site (contrôles « Wizard de déploiement », demande de Brice du 27/11/2026) : pays du tenant
+  // (GET /localization, localization/schema.py) et modèles SIP global / webrtc du tenant (GET /tenants/{uuid} :
+  // global_sip_template_uuid, webrtc_sip_template_uuid, tenant/schema.py ; à défaut, libellés « global » / « webrtc »).
+  const soft = async (fn) => { try { return await fn(); } catch (e) { return { error: e.status || e.message }; } };
+  const site = { localization: await soft(() => api('GET', '/localization')), tenant: await soft(() => api('GET', `/tenants/${tenant}`)) };
+  if (!sameTenant(tenant)) throw stale();
+
+  I.tenant = tenant; I.lists = lists; I.funckeys = funckeys; I.warns = warns; I.loadedAt = new Date(); I.site = site; I.failed = failed;
   I.by = {};
   for (const [key, , , , k] of SOURCES) I.by[key] = new Map((lists[key] || []).map((o) => [String(o?.[k]), o]));
   I.userByUuid = new Map(lists.user.map((u) => [u.uuid, u]));

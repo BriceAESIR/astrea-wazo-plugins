@@ -3,8 +3,8 @@
 // bascule multisite (lot 2). Les objets sont gardés tels que confd les renvoie,
 // sans transformation : la restauration fera la correspondance des ids et des
 // noms de contextes.
-import { S, stackVersion } from '../common/core.js?v=0.40.83';
-import { I, SOURCES } from './inventory.js?v=0.40.83';
+import { S, stackVersion } from '../common/core.js?v=0.40.84';
+import { I, SOURCES } from './inventory.js?v=0.40.84';
 
 export const FORMAT = 'astrea-migration';
 export const FORMAT_VERSION = 1;
@@ -17,6 +17,12 @@ const APP_VERSION = new URL(import.meta.url).searchParams.get('v') || 'dev';
 const SECRET_KEYS = new Set(['password', 'call_permission_password', 'pin', 'admin_pin', 'passwd', 'secret']);
 const SECRET_OPTS = new Set(['password', 'secret', 'md5_cred']);
 export const MASK = '***';
+// Appli mobile Wazo (external/apps, Wizard de déploiement) : turn_servers est une chaîne JSON
+// [{urls, username, credential}] ; credential = mot de passe TURN, masqué.
+function redactTurn(x) {
+  if (typeof x !== 'string') return redact(x);
+  try { const l = JSON.parse(x); return JSON.stringify((Array.isArray(l) ? l : [l]).map((s) => (s && typeof s === 'object' && s.credential ? { ...s, credential: MASK } : s))); } catch { return x ? MASK : x; }
+}
 export function redact(v) {
   if (Array.isArray(v)) {
     if (v.length === 2 && typeof v[0] === 'string' && SECRET_OPTS.has(v[0]) && typeof v[1] === 'string') return [v[0], v[1] ? MASK : v[1]];
@@ -24,7 +30,7 @@ export function redact(v) {
   }
   if (v && typeof v === 'object') {
     const o = {};
-    for (const [k, x] of Object.entries(v)) o[k] = SECRET_KEYS.has(k) && typeof x === 'string' && x ? MASK : redact(x);
+    for (const [k, x] of Object.entries(v)) o[k] = SECRET_KEYS.has(k) && typeof x === 'string' && x ? MASK : k === 'turn_servers' ? redactTurn(x) : redact(x);
     return o;
   }
   return v;
@@ -34,6 +40,7 @@ export function buildExport({ secrets = false, report = null } = {}) {
   const data = {};
   for (const [key] of SOURCES) data[key] = I.lists[key] || [];
   data.user_funckeys = I.funckeys;
+  data.site = I.site || null; // pays du tenant et modèles SIP du tenant (contrôles « Réglages du site »)
   const counts = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, Array.isArray(v) ? v.length : Object.keys(v || {}).length]));
   const doc = {
     format: FORMAT,

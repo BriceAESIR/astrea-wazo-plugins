@@ -9,9 +9,9 @@
 //  - plage d'un contexte (xivo_dao contextnumbers.in_range) : comparaison
 //    numérique, bornes réduites aux did_length derniers chiffres si renseigné ;
 //    un numéro commençant par « _ » est un motif, non contrôlé.
-import { I, objLabel, membersOf, ctxLabel } from './inventory.js?v=0.40.83';
-import { worldOf, route } from './3cx-sites.js?v=0.40.83';
-import { matches, callRights, userContext } from '../callflow/dialsim.js?v=0.40.83';
+import { I, objLabel, membersOf, ctxLabel } from './inventory.js?v=0.40.84';
+import { worldOf, route } from './3cx-sites.js?v=0.40.84';
+import { matches, callRights, userContext } from '../callflow/dialsim.js?v=0.40.84';
 
 const L = (type, o, detail) => ({ type, label: objLabel(type, o), detail });
 
@@ -146,6 +146,146 @@ const lineContexts = () => [...new Set((I.lists.line || []).map((l) => l.context
 
 // Numéros d'urgence en France (supposé : à adapter pour un autre pays).
 const EMERGENCY = [['15', 'SAMU'], ['17', 'Police'], ['18', 'Pompiers'], ['112', 'Urgence européen'], ['114', 'Urgence sourds et malentendants']];
+
+// ---------------------------------------------------------------------------
+// Réglages du site comparés au Wizard de déploiement de Wazo (demande de Brice, 27/11/2026 : « STUN / TURN
+// actif, codecs, MoH par défaut, NAT etc. »). Référence lue dans le code public du plugin Wazo
+// (wazo-plugin-deploy.wazo.io v1.5.0, index-BwtLXokC.js, lu le 04/11 et le 27/11/2026) :
+//  - modèle SIP global (PUT /endpoints/sip/templates/{global}) : rtp_timeout 7200, allow_transfer yes,
+//    use_ptime yes, callerid wazo, direct_media (no par défaut), dtmf_mode rfc4733, language (fr_FR),
+//    inband_progress no, rtp_timeout_hold 0, timers_sess_expires 600, timers_min_se 90, trust_id_inbound no,
+//    allow_subscribe yes, allow (codecs choisis), rewrite_contact et rtp_symmetric (yes si « NAT » coché),
+//    moh_suggest, send_pai yes, set_var TIMEOUT(absolute)=36000 et DYNAMIC_FEATURES=togglerecord ;
+//  - modèle webrtc : webrtc yes, max_audio_streams 1, max_video_streams 25, allow, dtls_auto_generate_cert yes ;
+//  - applications (external/apps) : web et bureau stun_servers « stun:hôte:3478 », mobile turn_servers
+//    [{urls: turn:hôte:3478, username, credential}] ;
+//  - localisation : country (FR pour fr_FR).
+// Codecs proposés par le Wizard : alaw, ulaw, opus, g722, g729 (audio), h263, h264, vp8, vp9 (vidéo).
+// ---------------------------------------------------------------------------
+const WIZ_GLOBAL = [['rtp_timeout', '7200'], ['allow_transfer', 'yes'], ['use_ptime', 'yes'], ['callerid', 'wazo'], ['dtmf_mode', 'rfc4733'], ['inband_progress', 'no'], ['rtp_timeout_hold', '0'], ['timers_sess_expires', '600'], ['timers_min_se', '90'], ['trust_id_inbound', 'no'], ['allow_subscribe', 'yes'], ['send_pai', 'yes']];
+const WIZ_SETVAR = ['TIMEOUT(absolute)=36000', 'DYNAMIC_FEATURES=togglerecord'];
+const WIZ_WEBRTC = [['webrtc', 'yes'], ['max_audio_streams', '1'], ['max_video_streams', '25'], ['dtls_auto_generate_cert', 'yes']];
+const optsOf = (tpl) => { const m = new Map(); for (const [k, v] of tpl?.endpoint_section_options || []) { if (!m.has(k)) m.set(k, []); m.get(k).push(String(v)); } return m; };
+const opt1 = (m, k) => (m.get(k) || [])[0];
+// Modèle du tenant : uuid donné par GET /tenants/{uuid}, sinon libellé « global » / « webrtc » (repli de User Manager).
+function siteTpl(kind) {
+  const t = I.site?.tenant; const uuid = t && !t.error ? t[`${kind}_sip_template_uuid`] : null; const l = I.lists.sip_template || [];
+  return (uuid && l.find((x) => x.uuid === uuid)) || l.find((x) => String(x.label || '').toLowerCase() === kind) || null;
+}
+// Codecs déclarés (« allow », valeurs séparées par des virgules ; « !all » et autres exclusions ignorés).
+const codecsOf = (m) => (m.get('allow') || []).flatMap((v) => v.split(',')).map((s) => s.trim().toLowerCase()).filter((s) => s && !s.startsWith('!'));
+const tplLabel = (t) => `Modèle SIP « ${t?.label || t?.name || '?'} »`;
+const srow = (label, detail) => ({ type: 'site', label, detail });
+const APPS = [['wazo-euc-application-web', 'Appli web', 'stun'], ['wazo-euc-application-desktop', 'Appli bureau', 'stun'], ['wazo-euc-application-mobile', 'Appli mobile', 'turn']];
+const SITE_HELP_REF = ' Référence : réglages écrits par le Wizard de déploiement de Wazo (lus dans son code). Lecture seule : à corriger avec le Wizard ou dans le Portal.';
+const SITE_CHECKS = [
+  {
+    id: 'site_country', sev: 'warn', title: 'Site : pays du tenant',
+    help: `Pays du tenant (GET /localization) : il sert à interpréter les numéros (format national, urgences). Absent : comportement par défaut du serveur. Les contrôles d'urgence d'Astrea supposent la France.${SITE_HELP_REF}`,
+    run() {
+      const l = I.site?.localization;
+      if (!l || l.error) return [srow('Localisation', `illisible (${l?.error || 'non lue'}) : droit confd.localization.read ?`)];
+      return l.country === 'FR' ? [] : [srow('Localisation', l.country ? `pays ${l.country} (référence : FR)` : 'aucun pays réglé (référence : FR)')];
+    },
+  },
+  {
+    id: 'site_tpl', sev: 'error', title: 'Site : modèles SIP global et WebRTC',
+    help: `Modèle SIP « global » du tenant (hérité par toutes les lignes) et modèle « webrtc » (lignes des applications). Sans eux, les réglages du site (codecs, NAT, musique) ne s'appliquent pas, et la création de lignes échoue. Trouvés par GET /tenants/{uuid}, sinon par leur libellé.${SITE_HELP_REF}`,
+    run() {
+      const out = [];
+      if (I.failed?.has('sip_template')) return [srow('Modèles SIP', 'illisibles (droit confd.endpoints.sip.templates.read ?)')];
+      if (!siteTpl('global')) out.push(srow('Modèle SIP global', 'introuvable'));
+      if (!siteTpl('webrtc')) out.push(srow('Modèle SIP webrtc', 'introuvable : lignes WebRTC (applications) impossibles'));
+      return out;
+    },
+  },
+  {
+    id: 'site_codecs', sev: 'warn', title: 'Site : codecs',
+    help: `Codecs du modèle SIP global (« allow »), hérités par les postes, et du modèle webrtc (applications). G.711 A-law est le codec des opérateurs français : sans lui, transcodage ou échec d'appel (supposé selon l'opérateur). Sans « allow », ce sont les codecs par défaut du serveur. Opus est le codec des applications.${SITE_HELP_REF}`,
+    run() {
+      const out = []; const g = siteTpl('global'); const w = siteTpl('webrtc');
+      if (g) {
+        const c = codecsOf(optsOf(g)); const pb = [];
+        if (!c.length) pb.push('aucun codec déclaré : codecs par défaut du serveur');
+        else if (!c.includes('alaw')) pb.push('G.711 A-law (alaw) absent');
+        if (pb.length) out.push(srow(tplLabel(g), `${pb.join(' ; ')}${c.length ? ` · actuels : ${c.join(', ')}` : ''}`));
+      }
+      if (w) {
+        const c = codecsOf(optsOf(w));
+        if (!c.length) out.push(srow(tplLabel(w), 'aucun codec déclaré : codecs par défaut du serveur'));
+        else if (!c.includes('opus')) out.push(srow(tplLabel(w), `Opus absent (codec des applications) · actuels : ${c.join(', ')}`));
+      }
+      return out;
+    },
+  },
+  {
+    id: 'site_nat', sev: 'warn', title: 'Site : NAT et audio direct',
+    help: `Postes derrière un routeur (cas général chez un client) : le Wizard met rewrite_contact et rtp_symmetric à « yes » (option NAT), et direct_media à « no » (l'audio passe par le serveur). Sinon : audio absent ou coupé, appels qui raccrochent seuls (supposé selon le réseau du client). direct_media absent = « yes » par défaut dans Asterisk (res_pjsip).${SITE_HELP_REF}`,
+    run() {
+      const g = siteTpl('global'); if (!g) return [];
+      const m = optsOf(g); const pb = [];
+      for (const k of ['rewrite_contact', 'rtp_symmetric']) if (opt1(m, k) !== 'yes') pb.push(`${k} ${opt1(m, k) ?? 'absent'} (Wizard : yes)`);
+      if (opt1(m, 'direct_media') !== 'no') pb.push(`direct_media ${opt1(m, 'direct_media') ?? 'absent, donc yes'} (Wizard : no)`);
+      return pb.length ? [srow(tplLabel(g), pb.join(' ; '))] : [];
+    },
+  },
+  {
+    id: 'site_moh', sev: 'warn', title: 'Site : musique d\'attente par défaut',
+    help: `Musique d'attente par défaut du site : option moh_suggest du modèle SIP global, comme le Wizard. Absente : musique par défaut du serveur (pas celle du client). Si elle désigne une musique qui n'existe pas dans le tenant, l'appelant n'entend rien en attente (supposé).${SITE_HELP_REF}`,
+    run() {
+      const g = siteTpl('global'); if (!g) return [];
+      const v = opt1(optsOf(g), 'moh_suggest');
+      if (!v) return [srow(tplLabel(g), 'aucune musique par défaut (moh_suggest absent) : musique du serveur')];
+      const moh = (I.lists.moh || []).find((x) => x.name === v);
+      return moh || v === 'default' ? [] : [srow(tplLabel(g), `moh_suggest « ${v} » : musique introuvable dans le tenant`)];
+    },
+  },
+  {
+    id: 'site_language', sev: 'warn', title: 'Site : langue des postes',
+    help: `Langue du modèle SIP global (option language) : langue des messages joués aux postes (messagerie, codes de service). Le Wizard la règle sur la locale choisie (fr_FR pour la France).${SITE_HELP_REF}`,
+    run() {
+      const g = siteTpl('global'); if (!g) return [];
+      const v = opt1(optsOf(g), 'language');
+      return v === 'fr_FR' ? [] : [srow(tplLabel(g), v ? `langue ${v} (référence : fr_FR)` : 'langue absente (référence : fr_FR)')];
+    },
+  },
+  {
+    id: 'site_apps', sev: 'warn', title: 'Site : STUN / TURN des applications',
+    help: `Applications Wazo (GET /external/apps) : le Wizard règle un serveur STUN pour les applis web et bureau (stun_servers) et un serveur TURN pour l'appli mobile (turn_servers, avec identifiant et mot de passe). Sans eux, l'audio des applications peut ne pas passer derrière un routeur (supposé selon le réseau). Le mot de passe TURN n'est jamais affiché. Applications non déclarées dans le tenant : réglages par défaut de la stack.${SITE_HELP_REF}`,
+    run() {
+      if (I.failed?.has('external_app')) return [srow('Applications', 'illisibles (droit confd.external.apps.read ?)')];
+      const out = [];
+      for (const [name, label, kind] of APPS) {
+        const a = (I.lists.external_app || []).find((x) => x.name === name); const cfg = a?.configuration || {};
+        if (!a) { out.push(srow(label, `non déclarée dans le tenant : aucun serveur ${kind.toUpperCase()}`)); continue; }
+        if (kind === 'stun') { if (!cfg.stun_servers) out.push(srow(label, 'aucun serveur STUN (stun_servers)')); continue; }
+        let turn = []; try { turn = typeof cfg.turn_servers === 'string' ? JSON.parse(cfg.turn_servers) : (cfg.turn_servers || []); } catch { turn = null; }
+        if (turn === null) out.push(srow(label, 'turn_servers illisible (JSON invalide)'));
+        else if (!(Array.isArray(turn) ? turn : [turn]).some((s) => s?.urls)) out.push(srow(label, 'aucun serveur TURN (turn_servers)'));
+        else if ((Array.isArray(turn) ? turn : [turn]).some((s) => s?.urls && (!s.username || !s.credential))) out.push(srow(label, `serveur TURN sans identifiant ou mot de passe (${(Array.isArray(turn) ? turn : [turn]).map((s) => s.urls).join(', ')})`));
+      }
+      return out;
+    },
+  },
+  {
+    id: 'site_tpl_diff', sev: 'info', title: 'Site : autres options SIP différentes du Wizard',
+    help: `Options des modèles SIP global et webrtc qui diffèrent des valeurs fixes du Wizard (minuteries, DTMF, transfert, identité, enregistrement à la volée, flux WebRTC…). Pas forcément une erreur : un réglage peut avoir été choisi exprès. Chaque ligne donne la valeur actuelle et celle du Wizard.${SITE_HELP_REF}`,
+    run() {
+      const out = []; const g = siteTpl('global'); const w = siteTpl('webrtc');
+      if (g) {
+        const m = optsOf(g);
+        const d = WIZ_GLOBAL.filter(([k, v]) => opt1(m, k) !== v).map(([k, v]) => `${k} ${opt1(m, k) ?? 'absent'} → ${v}`);
+        const sv = m.get('set_var') || []; for (const v of WIZ_SETVAR) if (!sv.includes(v)) d.push(`set_var ${v} absent`);
+        if (d.length) out.push(srow(tplLabel(g), d.join(' ; ')));
+      }
+      if (w) {
+        const m = optsOf(w); const d = WIZ_WEBRTC.filter(([k, v]) => opt1(m, k) !== v).map(([k, v]) => `${k} ${opt1(m, k) ?? 'absent'} → ${v}`);
+        if (d.length) out.push(srow(tplLabel(w), d.join(' ; ')));
+      }
+      return out;
+    },
+  },
+];
 
 // ---------------------------------------------------------------------------
 // Catalogue des contrôles
@@ -481,6 +621,7 @@ export const CHECKS = [
     help: 'Numéro (extension) marqué désactivé : il n\'est plus joignable, mais reste réservé dans son contexte.',
     run: () => (I.lists.extension || []).filter((e) => e.enabled === false).map((e) => L('extension', e, 'désactivé')),
   },
+  ...SITE_CHECKS,
 ];
 export const SEV = { error: 'Erreur', warn: 'Avertissement', info: 'Information' };
 
