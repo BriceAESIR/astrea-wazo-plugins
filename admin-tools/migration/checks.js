@@ -9,9 +9,9 @@
 //  - plage d'un contexte (xivo_dao contextnumbers.in_range) : comparaison
 //    numérique, bornes réduites aux did_length derniers chiffres si renseigné ;
 //    un numéro commençant par « _ » est un motif, non contrôlé.
-import { I, objLabel, membersOf, ctxLabel } from './inventory.js?v=0.40.84';
-import { worldOf, route } from './3cx-sites.js?v=0.40.84';
-import { matches, callRights, userContext } from '../callflow/dialsim.js?v=0.40.84';
+import { I, objLabel, membersOf, ctxLabel } from './inventory.js?v=0.40.85';
+import { worldOf, route } from './3cx-sites.js?v=0.40.85';
+import { matches, callRights, userContext } from '../callflow/dialsim.js?v=0.40.85';
 
 const L = (type, o, detail) => ({ type, label: objLabel(type, o), detail });
 
@@ -201,19 +201,20 @@ const SITE_CHECKS = [
   },
   {
     id: 'site_codecs', sev: 'warn', title: 'Site : codecs',
-    help: `Codecs du modèle SIP global (« allow »), hérités par les postes, et du modèle webrtc (applications). G.711 A-law est le codec des opérateurs français : sans lui, transcodage ou échec d'appel (supposé selon l'opérateur). Sans « allow », ce sont les codecs par défaut du serveur. Opus est le codec des applications.${SITE_HELP_REF}`,
+    // Politique de Brice (27/11/2026) : G.722 et G.711 A-law seulement (pas d'Opus, même en WebRTC : RFC 7874
+    // impose G.711 aux navigateurs) ; « G711a surtout. Si G711u faire une alerte ».
+    help: `Codecs du modèle SIP global (« allow »), hérités par les postes, et du modèle webrtc (applications). Règle AESIR : G.711 A-law (alaw) obligatoire, c'est le codec des opérateurs français (sans lui : transcodage ou échec d'appel, supposé selon l'opérateur) ; G.722 attendu (HD entre postes) ; G.711 u-law (ulaw, norme américaine) signalé : il peut être négocié à la place d'alaw et imposer un transcodage vers l'opérateur. Opus n'est pas utilisé : les navigateurs savent faire du G.711 (RFC 7874). Sans « allow », ce sont les codecs par défaut du serveur.${SITE_HELP_REF}`,
     run() {
-      const out = []; const g = siteTpl('global'); const w = siteTpl('webrtc');
-      if (g) {
-        const c = codecsOf(optsOf(g)); const pb = [];
+      const out = [];
+      for (const t of [siteTpl('global'), siteTpl('webrtc')].filter(Boolean)) {
+        const c = codecsOf(optsOf(t)); const pb = [];
         if (!c.length) pb.push('aucun codec déclaré : codecs par défaut du serveur');
-        else if (!c.includes('alaw')) pb.push('G.711 A-law (alaw) absent');
-        if (pb.length) out.push(srow(tplLabel(g), `${pb.join(' ; ')}${c.length ? ` · actuels : ${c.join(', ')}` : ''}`));
-      }
-      if (w) {
-        const c = codecsOf(optsOf(w));
-        if (!c.length) out.push(srow(tplLabel(w), 'aucun codec déclaré : codecs par défaut du serveur'));
-        else if (!c.includes('opus')) out.push(srow(tplLabel(w), `Opus absent (codec des applications) · actuels : ${c.join(', ')}`));
+        else {
+          if (!c.includes('alaw')) pb.push('G.711 A-law (alaw) absent');
+          if (c.includes('ulaw')) pb.push('G.711 u-law (ulaw) présent : à retirer');
+          if (!c.includes('g722')) pb.push('G.722 absent');
+        }
+        if (pb.length) out.push(srow(tplLabel(t), `${pb.join(' ; ')}${c.length ? ` · actuels : ${c.join(', ')}` : ''}`));
       }
       return out;
     },
