@@ -2,9 +2,13 @@
 // nouveau, en une phrase, sans jargon ni détail technique (le détail est dans
 // docs/ASTREA-DESK.md). À compléter à chaque publication qui change quelque
 // chose de visible : ajouter l'entrée en tête, avec la version publiée.
-import { $, esc } from '../admin-tools/common/core.js?v=0.9.6';
+import { $, esc } from '../admin-tools/common/core.js?v=0.9.7';
 
 export const CHANGES = [
+  { v: '0.9.7', date: '10 décembre 2026', items: [
+    "Annuaire : un nouvel annuaire est maintenant visible tout de suite dans la recherche de l'application Wazo et sur les téléphones.",
+    "Annuaire : un annuaire qui n'apparaît pas dans l'application est signalé, avec un bouton « Le rendre visible ».",
+  ] },
   { v: '0.9.5', date: '3 novembre 2026', items: [
     'Nouvelle page « Nouveautés » : retrouvez ici les ajouts de chaque version.',
   ] },

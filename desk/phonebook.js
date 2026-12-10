@@ -8,8 +8,8 @@
 //    son uuid ;
 //  - import : POST /phonebooks/{uuid}/contacts/import, corps CSV (en-tête =
 //    noms des champs), charset dans le Content-Type → {created, failed}.
-import { S, $, esc, toast, confirmModal, canWrite } from '../admin-tools/common/core.js?v=0.9.6';
-import { download, csv } from './report.js?v=0.9.6';
+import { S, $, esc, toast, confirmModal, canWrite } from '../admin-tools/common/core.js?v=0.9.7';
+import { download, csv } from './report.js?v=0.9.7';
 
 const FIELDS = [['firstname', 'Prénom'], ['lastname', 'Nom'], ['company', 'Société'], ['number', 'Numéro'], ['mobile', 'Mobile'], ['email', 'E-mail']];
 const LABEL = Object.fromEntries(FIELDS);
@@ -20,7 +20,55 @@ const REQUIRED = new Set(['firstname', 'number']);
 // Clés techniques jamais affichées ni modifiables : id (uuid du contact, dird),
 // phonebook_uuid (ajoutée par le Portal à ses contacts, vu le 03/11/2026).
 const HIDDEN = new Set(['id', 'phonebook_uuid', 'tenant_uuid']);
-const P = { books: [], cur: null, contacts: [], q: '' };
+const P = { books: [], cur: null, contacts: [], q: '', sources: [], hidden: null };
+
+// Visibilité dans l'appli Wazo et sur les postes (vu par Brice le 10/12/2026 : un
+// annuaire créé par Desk n'apparaissait pas dans l'appli ; recréé dans le Portal, si).
+// Lu dans wazo-dird (master du 09/12/2026) et dans le code du Portal :
+//  - l'appli cherche dans les sources du profil « default » (services lookup,
+//    reverse, favorites), pas dans les annuaires ; POST /phonebooks ne crée aucune source ;
+//  - le Portal crée donc ensuite une source POST /backends/phonebook/sources (colonnes
+//    ci-dessous, reprises du Portal) et l'ajoute aux trois services du profil
+//    « default » (PUT /profiles/{uuid}) ;
+//  - dird refuse tout champ inconnu dans un service (ServiceConfigSchema, RAISE) :
+//    le profil est renvoyé tel quel, seule la source est ajoutée ;
+//  - supprimer l'annuaire supprime la source et ses liens au profil (cascade en base).
+const SOURCE_COLS = {
+  first_matched_columns: ['number', 'mobile', 'extension', 'number_other'],
+  searched_columns: ['firstname', 'lastname', 'number', 'mobile', 'extension', 'number_other', 'email'],
+  format_columns: { name: '{firstname} {lastname}', phone: '{number}', phone_mobile: '{mobile}', reverse: '{firstname} {lastname}' },
+};
+const SERVICES = ['lookup', 'reverse', 'favorites'];
+async function defaultProfile() {
+  const p = ((await dird('GET', '/profiles?limit=1000'))?.items || []).filter(mine).find((x) => x.name === 'default');
+  return p ? dird('GET', `/profiles/${p.uuid}`) : null;
+}
+// Annuaires absents de la recherche de l'appli. null = vérification impossible :
+// rien n'est affiché (pas d'affirmation incertaine).
+async function loadVisibility(books) {
+  try {
+    const [src, prof] = await Promise.all([dird('GET', '/backends/phonebook/sources?limit=1000'), defaultProfile()]);
+    P.sources = (src?.items || []).filter(mine);
+    if (!prof) { console.warn('[astrea] annuaire : pas de profil « default » sur ce site'); P.hidden = null; return; }
+    const used = new Set((prof.services?.lookup?.sources || []).map((s) => s.uuid));
+    P.hidden = new Set(books.filter((b) => !P.sources.some((s) => s.phonebook_uuid === b.uuid && used.has(s.uuid))).map((b) => b.uuid));
+  } catch (e) { console.warn('[astrea] annuaire : visibilité non vérifiée', e.message); P.hidden = null; }
+}
+// Comme le Portal : source de l'annuaire (créée si absente), ajoutée au profil « default ».
+async function makeVisible(book) {
+  const src = P.sources.find((s) => s.phonebook_uuid === book.uuid) || await dird('POST', '/backends/phonebook/sources', { name: book.name, phonebook_uuid: book.uuid, ...SOURCE_COLS });
+  const prof = await defaultProfile();
+  if (!prof) throw new Error("réglage de recherche du site introuvable, contactez votre support");
+  const services = {};
+  for (const [k, s] of Object.entries(prof.services || {})) services[k] = { sources: (s?.sources || []).map((x) => ({ uuid: x.uuid })), options: s?.options || {} };
+  for (const k of SERVICES) {
+    services[k] ||= { sources: [], options: {} };
+    if (!services[k].sources.some((x) => x.uuid === src.uuid)) services[k].sources.push({ uuid: src.uuid });
+  }
+  const body = { name: prof.name, services };
+  if (prof.display?.uuid) body.display = { uuid: prof.display.uuid };
+  await dird('PUT', `/profiles/${prof.uuid}`, body);
+}
 
 async function dird(method, path, body, type = 'application/json') {
   if (S.readonly && method !== 'GET') throw new Error(`Lecture seule : ${S.readonly}`);
@@ -40,7 +88,7 @@ const name = (c) => [c.firstname, c.lastname].filter(Boolean).join(' ') || c.com
 
 export async function renderPhonebooks(view, site) {
   view.innerHTML = '<p class="dk-empty">Lecture…</p>';
-  const loadBooks = async () => { P.books = ((await dird('GET', '/phonebooks?limit=1000'))?.items || []).filter(mine); if (!P.books.some((b) => b.uuid === P.cur)) P.cur = P.books[0]?.uuid || null; };
+  const loadBooks = async () => { P.books = ((await dird('GET', '/phonebooks?limit=1000'))?.items || []).filter(mine); if (!P.books.some((b) => b.uuid === P.cur)) P.cur = P.books[0]?.uuid || null; await loadVisibility(P.books); };
   const loadContacts = async () => { P.contacts = P.cur ? ((await dird('GET', `/phonebooks/${P.cur}/contacts?limit=100000`))?.items || []) : []; };
   try { await loadBooks(); await loadContacts(); } catch (e) { view.innerHTML = `<p class="error">Annuaire indisponible : ${esc(e.message)}.</p>`; return; }
   const ro = !!S.readonly;
@@ -56,6 +104,7 @@ export async function renderPhonebooks(view, site) {
       + (P.books.length ? `<div class="dk-tabs">${P.books.map((b) => `<button class="${b.uuid === P.cur ? 'active' : ''}" data-book="${b.uuid}">${esc(b.name)}</button>`).join('')}</div>` : `<p class="dk-empty">Aucun annuaire sur ce site.${ro ? '' : ' Créez-en un avec « Nouvel annuaire ».'}</p>`)
       + (book ? `<section class="dk-panel"><div class="dk-panhead"><h3>${esc(book.name)} <span class="muted small">${P.contacts.length} contact${P.contacts.length > 1 ? 's' : ''}${book.description ? ` · ${esc(book.description)}` : ''}</span></h3>
           <span class="btnrow">${ro ? '' : '<button class="dk-text" id="pb-add">Ajouter un contact</button><button class="dk-text" id="pb-import">Importer un CSV…</button>'}<button class="dk-text" id="pb-export">Exporter en CSV</button>${ro ? '' : '<button class="dk-text" id="pb-edit">Renommer</button><button class="dk-text" id="pb-del">Supprimer l\'annuaire</button>'}</span></div>`
+        + (P.hidden?.has(book.uuid) ? `<p class="dk-note">Cet annuaire n'apparaît pas encore dans la recherche de l'application Wazo ni sur les téléphones.${ro ? '' : ' <button id="pb-vis" class="primary">Le rendre visible</button>'}</p>` : '')
         + (rows.length ? `<div class="dk-scroll"><table class="dk-table"><thead><tr>${cs.map((k) => `<th>${esc(LABEL[k] || k)}</th>`).join('')}<th></th></tr></thead><tbody>${rows.map((c) => `<tr>${cs.map((k) => `<td>${esc(c[k] ?? '')}</td>`).join('')}<td class="dk-acts">${ro ? '' : `<button class="dk-text" data-ced="${esc(c.id)}">Modifier</button> <button class="dk-text" data-cdel="${esc(c.id)}">Supprimer</button>`}</td></tr>`).join('')}</tbody></table></div>`
           : `<p class="muted small">${q ? 'Aucun résultat.' : 'Aucun contact.'}</p>`) + '</section>' : '');
     $('pb-q').oninput = (e) => { P.q = e.target.value; const pos = e.target.selectionStart; draw(); const i = $('pb-q'); i.focus(); i.setSelectionRange(pos, pos); };
@@ -82,9 +131,15 @@ export async function renderPhonebooks(view, site) {
     confirmModal(`<div class="dk-ed"><h3>${b ? 'Renommer l\'annuaire' : 'Nouvel annuaire'}</h3><label>Nom<input id="pb-name" value="${esc(b?.name || '')}" maxlength="255"></label><label>Description<input id="pb-desc" value="${esc(b?.description || '')}"></label><p id="pb-berr" class="error small"></p></div>`, async () => {
       const body = { name: $('pb-name').value.trim(), description: $('pb-desc').value.trim() || null };
       if (!body.name) { $('pb-berr').textContent = 'Nom obligatoire.'; return false; }
-      try { const r = b ? await dird('PUT', `/phonebooks/${b.uuid}`, body) : await dird('POST', '/phonebooks', body); if (!b && r?.uuid) P.cur = r.uuid; }
+      let r;
+      try { r = b ? await dird('PUT', `/phonebooks/${b.uuid}`, body) : await dird('POST', '/phonebooks', body); if (!b && r?.uuid) P.cur = r.uuid; }
       catch (e) { $('pb-berr').textContent = `Échec : ${e.message}`; return false; }
-      toast('Annuaire enregistré.'); refresh(true); return true;
+      // Nouvel annuaire : visible dans l'appli tout de suite, comme avec le Portal.
+      if (!b && r?.uuid) {
+        try { await makeVisible(r); toast('Annuaire créé. Il est visible dans l\'application Wazo.'); }
+        catch (e) { console.warn('[astrea] annuaire : visibilité', e.message); toast('Annuaire créé, mais pas encore visible dans l\'application Wazo : utilisez « Le rendre visible ».', 9000); }
+      } else toast('Annuaire enregistré.');
+      refresh(true); return true;
     }, b ? 'Enregistrer' : 'Créer');
   };
   view.onclick = async (e) => {
@@ -93,6 +148,13 @@ export async function renderPhonebooks(view, site) {
     if (b.dataset.book) { P.cur = b.dataset.book; P.q = ''; await refresh(); }
     else if (b.id === 'pb-new') bookForm(null);
     else if (b.id === 'pb-edit') bookForm(book);
+    else if (b.id === 'pb-vis') {
+      if (!canWrite()) return;
+      b.disabled = true;
+      try { await makeVisible(book); toast(`« ${book.name} » est maintenant visible dans l'application Wazo.`); }
+      catch (x) { toast(`Échec : ${x.message}`, 8000); }
+      refresh(true);
+    }
     else if (b.id === 'pb-add') contactForm(null);
     else if (b.dataset.ced) contactForm(P.contacts.find((c) => String(c.id) === b.dataset.ced));
     else if (b.dataset.cdel) {
