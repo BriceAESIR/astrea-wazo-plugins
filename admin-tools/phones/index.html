@@ -7,8 +7,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Mulish:wght@300..800&display=swap">
-<link rel="stylesheet" href="../common/style.css?v=0.40.85">
-<link rel="stylesheet" href="./phones.css?v=0.40.85">
+<link rel="stylesheet" href="../common/style.css?v=0.40.86">
+<link rel="stylesheet" href="./phones.css?v=0.40.86">
 <script>if (window.parent !== window) document.documentElement.classList.add('framed');</script>
 </head>
 <body>
@@ -34,16 +34,16 @@
   <main id="main" class="no-detail" hidden>
     <aside id="sidebar">
       <nav class="sidenav">
-        <button data-view="dect" class="active">Bases DECT</button>
-        <button data-view="config">Configuration des appareils</button>
+        <button data-view="config" class="active">Configuration des appareils</button>
+        <button data-view="dect">Bases DECT</button>
       </nav>
-      <div id="side-dect">
+      <div id="side-dect" hidden>
         <input id="search" type="search" placeholder="Utilisateur, numéro, base…">
         <div id="count" class="muted small"></div>
         <ul id="baselist" class="list"></ul>
         <div id="found" hidden></div>
       </div>
-      <div id="side-config" hidden>
+      <div id="side-config">
         <input id="c-search" type="search" placeholder="Nom, MAC, modèle, utilisateur…">
         <div id="c-count" class="muted small"></div>
         <ul id="devlist" class="list"></ul>
@@ -52,7 +52,7 @@
 
     <section id="workbench">
       <div id="compat" class="compat" role="alert" hidden></div>
-      <div id="empty" class="muted center">Choisissez une base DECT.</div>
+      <div id="empty" class="muted center">Choisissez un appareil.</div>
       <div id="base" hidden>
         <div class="phonehead">
           <div>
@@ -106,6 +106,6 @@
     <div class="btnrow right"><button id="modal-cancel">Annuler</button><button id="modal-ok" class="primary">Confirmer</button></div></div></div>
   <div id="toast" class="toast" hidden></div>
 </div>
-<script type="module" src="./app.js?v=0.40.85"></script>
+<script type="module" src="./app.js?v=0.40.86"></script>
 </body>
 </html>
