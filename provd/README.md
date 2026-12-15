@@ -19,7 +19,7 @@ sudo bash astrea-provd.sh --dry-run
 sudo bash astrea-provd.sh
 ```
 
-SHA-256 de la version publiée : `5e0f734cce060485b1f3f013839c0bfd839e2931990513368a6112adcdc2b8b9`
+SHA-256 de la version publiée : `0aefafddb5d66e82364c32c9f87422d9fa419ab2c80469749108231e83e95b6d`
 
 Options :
 
@@ -28,6 +28,8 @@ Options :
 | `--dry-run` | Montre les différences, n'écrit rien |
 | `--plugin wazo-yealink-v87` | Un seul plugin (sinon tous les `wazo-yealink-*`) |
 | `--remove` | Retire les blocs Astrea (retour aux templates sans Astrea) |
+| `--no-regen` | N'appelle pas la régénération des fichiers des appareils |
+| `--regen-all` | Régénère les fichiers de tous les appareils Yealink, même si aucun template n'a changé |
 
 Comportement :
 
@@ -37,7 +39,7 @@ Comportement :
 - sauvegarde horodatée de chaque template modifié (`<template>.astrea-AAAAMMJJ-HHMMSS`) ;
 - sans template personnalisé, copie d'abord celui du plugin (procédure Wazo) ;
 - abandonne si la première ligne du fichier change (l'appareil rejetterait sa configuration) ;
-- ne régénère pas les appareils : enregistrer dans l'appli, ou reconfigure + synchronize.
+- régénère ensuite les fichiers de tous les appareils des plugins modifiés, tous clients de la stack (API provd officielle `POST /pg_mgr/reload`, clé de service `wazo-provd-cli` de la stack, lisible par root seulement ; clé et token passés à curl sans apparaître dans `ps`) ; les appareils prennent leur nouveau fichier à leur prochaine synchronisation ou à leur prochain provisionnement ; en cas d'échec, le script indique la marche à suivre à la main.
 
 Après installation, contrôler un appareil :
 `head -n 1 /var/lib/wazo-provd/plugins/<plugin>/var/tftpboot/<mac>.cfg` doit
