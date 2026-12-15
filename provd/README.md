@@ -1,12 +1,12 @@
 # Astrea - provd : blocs Yealink pour Astrea Admin Tools
 
-Script d'installation des blocs Astrea (v5) dans les templates personnalisés
+Script d'installation des blocs Astrea (v6) dans les templates personnalisés
 des plugins provd `wazo-yealink-*` d'une stack Wazo. Ces blocs appliquent sur
 les appareils les réglages faits dans le plugin Portal « Astrea Admin Tools » :
 
 | Template | Contenu du bloc |
 |---|---|
-| `base.tpl` (postes) | touches ligne et leurs étiquettes (BLF Manager : options provd `astrea_linekeys` / `astrea_linelabels`), affichage adaptatif des contacts, paramètres Phone Manager (`astrea_params`) |
+| `base.tpl` (postes) | touches ligne et leurs étiquettes (BLF Manager : options provd `astrea_linekeys` / `astrea_linelabels`), affichage adaptatif des contacts, écran non réveillé par les changements d'état des BLF (`features.blf_active_backlight.enable = 0`, depuis v6), paramètres Phone Manager (`astrea_params`) |
 | `base-dect.tpl` (bases DECT, plugin v87) | paramètres Phone Manager (`astrea_params`) |
 
 ## Utilisation (sur la stack, en root)
@@ -19,7 +19,7 @@ sudo bash astrea-provd.sh --dry-run
 sudo bash astrea-provd.sh
 ```
 
-SHA-256 de la version publiée : `63f2b825b6b28293eec3bbdb9dda95c99031e3e67d13833b7d72e7ff7419a5aa`
+SHA-256 de la version publiée : `5e0f734cce060485b1f3f013839c0bfd839e2931990513368a6112adcdc2b8b9`
 
 Options :
 
@@ -33,7 +33,7 @@ Comportement :
 
 - contrôle avant écriture : les blocs sont rendus par Jinja (Python de la
   stack) avec un appareil fictif ; en cas d'erreur, rien n'est écrit ;
-- idempotent : tout ancien bloc Astrea (v1 à v5) est remplacé ;
+- idempotent : tout ancien bloc Astrea (v1 à v6) est remplacé ;
 - sauvegarde horodatée de chaque template modifié (`<template>.astrea-AAAAMMJJ-HHMMSS`) ;
 - sans template personnalisé, copie d'abord celui du plugin (procédure Wazo) ;
 - abandonne si la première ligne du fichier change (l'appareil rejetterait sa configuration) ;
