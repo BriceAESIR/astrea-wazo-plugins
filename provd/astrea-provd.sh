@@ -42,10 +42,12 @@ DECT_B64="eyMtIEFzdHJlYSB2NiAoREVDVCkgOiBwYXJhbcOodHJlcyBQaG9uZSBNYW5hZ2VyIChvcH
 #    provd.pg_mgr.reload.create ;
 #  - wazo-auth-keys config.yml : wazo-provd-cli, system_user root, ACL provd.#,
 #    clé /var/lib/wazo-auth-keys/wazo-provd-cli-key.yml (service_id / service_key).
-# Adresses locales supposées (à vérifier en réel), modifiables par l'environnement.
+# Adresses locales, modifiables par l'environnement. provd sert son API sous /0.2/
+# (main.py : root_resource.putChild(API_VERSION, ...)) ; /provd/ n'existe que derrière nginx.
+# wazo-auth 127.0.0.1:9497/0.1 vérifié sur steven-seagull le 15/12/2026 (token obtenu).
 KEY_FILE="${ASTREA_KEY_FILE:-/var/lib/wazo-auth-keys/wazo-provd-cli-key.yml}"
 AUTH_URL="${ASTREA_AUTH_URL:-http://127.0.0.1:9497/0.1}"
-PROVD_URL="${ASTREA_PROVD_URL:-http://127.0.0.1:8666/provd}"
+PROVD_URL="${ASTREA_PROVD_URL:-http://127.0.0.1:8666/0.2}"
 
 DRY=0; REMOVE=0; ONLY=""; REGEN=1
 usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }

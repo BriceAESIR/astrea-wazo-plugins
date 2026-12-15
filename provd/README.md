@@ -19,7 +19,7 @@ sudo bash astrea-provd.sh --dry-run
 sudo bash astrea-provd.sh
 ```
 
-SHA-256 de la version publiée : `0aefafddb5d66e82364c32c9f87422d9fa419ab2c80469749108231e83e95b6d`
+SHA-256 de la version publiée : `d9938833a7c99633c335a9d57627a9b64476d8258aaa373a8078a7346955a692`
 
 Options :
 
