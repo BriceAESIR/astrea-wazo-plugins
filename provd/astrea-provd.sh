@@ -15,6 +15,10 @@
 #   sudo bash astrea-provd.sh --remove           # retire les blocs (purge)
 #   sudo bash astrea-provd.sh --no-regen         # n'appelle pas la régénération
 #   sudo bash astrea-provd.sh --regen-all        # régénère aussi si rien n'a changé
+#   sudo bash astrea-provd.sh --sync-all         # puis synchronise tous les appareils Yealink
+#        --sync-delay 5   secondes entre deux appareils (défaut 5)
+#        --no-dect        ne synchronise pas les bases DECT (modèles W…)
+#   Avec --dry-run, --sync-all liste seulement les appareils concernés.
 #
 # - Contrôle avant écriture : les blocs sont rendus par Jinja (Python de la
 #   stack) avec un appareil fictif ; en cas d'erreur, rien n'est écrit.
@@ -25,6 +29,9 @@
 #   provd officielle POST /pg_mgr/reload, clé de service wazo-provd-cli de la
 #   stack, réservée à root) ; les appareils les prennent à leur prochaine
 #   synchronisation ou à leur prochain provisionnement.
+# - --sync-all : synchronise ensuite un par un les appareils Yealink configurés
+#   de tous les tenants (POST /dev_mgr/synchronize = NOTIFY check-sync). Un
+#   appareil peut redémarrer : à lancer hors heures d'ouverture.
 # - Les blocs sont embarqués en base64 (le dépôt public n'accepte pas la
 #   syntaxe Jinja en clair).
 # =============================================================================
@@ -49,8 +56,8 @@ KEY_FILE="${ASTREA_KEY_FILE:-/var/lib/wazo-auth-keys/wazo-provd-cli-key.yml}"
 AUTH_URL="${ASTREA_AUTH_URL:-http://127.0.0.1:9497/0.1}"
 PROVD_URL="${ASTREA_PROVD_URL:-http://127.0.0.1:8666/0.2}"
 
-DRY=0; REMOVE=0; ONLY=""; REGEN=1
-usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }
+DRY=0; REMOVE=0; ONLY=""; REGEN=1; SYNC=0; SYNC_DELAY=5; SKIP_DECT=0
+usage() { sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
@@ -58,11 +65,15 @@ while [ $# -gt 0 ]; do
     --plugin) ONLY="${2:-}"; shift ;;
     --no-regen) REGEN=0 ;;
     --regen-all) REGEN=2 ;;
+    --sync-all) SYNC=1 ;;
+    --sync-delay) SYNC_DELAY="${2:-}"; shift ;;
+    --no-dect) SKIP_DECT=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Option inconnue : $1 (voir --help)" >&2; exit 2 ;;
   esac
   shift
 done
+[[ "$SYNC_DELAY" =~ ^[0-9]+$ ]] || { echo "--sync-delay : nombre de secondes attendu" >&2; exit 2; }
 
 [ "$(id -u)" -eq 0 ] || { echo "À lancer en root : sudo bash $0" >&2; exit 1; }
 command -v base64 >/dev/null && command -v awk >/dev/null || { echo "base64 et awk sont requis" >&2; exit 1; }
@@ -71,7 +82,37 @@ command -v base64 >/dev/null && command -v awk >/dev/null || { echo "base64 et a
 MARK_RE='^[{]#- Astrea'
 MSP_RE='^[{]%[ ]*block model_specific_parameters'
 
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+# Token wazo-auth de la clé de service (une heure ; renouvelé si besoin).
+# Clé et token passés à curl par l'entrée standard (-K -) : jamais visibles dans ps.
+TOK=""; TOK_T=0
+get_token() {
+  local id key resp
+  command -v curl >/dev/null || { echo "  curl introuvable." >&2; return 1; }
+  [ -r "$KEY_FILE" ] || { echo "  Clé de service introuvable : $KEY_FILE" >&2; return 1; }
+  id="$(sed -n 's/^service_id:[[:space:]]*//p' "$KEY_FILE" | tr -d "\"'\r")"
+  key="$(sed -n 's/^service_key:[[:space:]]*//p' "$KEY_FILE" | tr -d "\"'\r")"
+  [ -n "$id" ] && [ -n "$key" ] || { echo "  Clé de service illisible : $KEY_FILE" >&2; return 1; }
+  revoke_token
+  resp="$(printf 'user = "%s:%s"\n' "$id" "$key" | curl -fsS -K - -H 'Content-Type: application/json' -d '{"expiration": 3600}' "$AUTH_URL/token")" || { echo "  Token refusé par wazo-auth ($AUTH_URL)." >&2; return 1; }
+  TOK="$(printf '%s' "$resp" | tr -d '\n' | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+  [ -n "$TOK" ] || { echo "  Réponse de wazo-auth sans token." >&2; return 1; }
+  TOK_T=$SECONDS
+}
+revoke_token() {
+  [ -n "$TOK" ] || return 0
+  printf 'url = "%s/token/%s"\n' "$AUTH_URL" "$TOK" | curl -fsS -K - -X DELETE >/dev/null 2>&1 || true
+  TOK=""
+}
+# provd_api <méthode> <chemin> [corps JSON] : appel de l'API provd avec le token.
+provd_api() {
+  if [ -n "${3:-}" ]; then
+    printf 'header = "X-Auth-Token: %s"\n' "$TOK" | curl -fsS -K - -X "$1" -H 'Content-Type: application/vnd.proformatique.provd+json' -d "$3" "$PROVD_URL$2"
+  else
+    printf 'header = "X-Auth-Token: %s"\n' "$TOK" | curl -fsS -K - -X "$1" -H 'Accept: application/vnd.proformatique.provd+json' "$PROVD_URL$2"
+  fi
+}
+
+TMP="$(mktemp -d)"; trap 'revoke_token; rm -rf "$TMP"' EXIT
 printf '%s' "$BASE_B64" | base64 -d > "$TMP/base.blk"
 printf '%s' "$DECT_B64" | base64 -d > "$TMP/dect.blk"
 grep -q "Astrea $BLOCK_VERSION" "$TMP/base.blk" && grep -q "Astrea $BLOCK_VERSION" "$TMP/dect.blk" || { echo "Blocs embarqués invalides" >&2; exit 1; }
@@ -172,26 +213,68 @@ process() {
 # Régénère les fichiers des appareils des plugins modifiés. En cas d'échec,
 # les templates restent écrits : on donne la marche à suivre à la main.
 regenerate() {
-  local id key resp tok name ok=0
-  command -v curl >/dev/null || { echo "  curl introuvable." >&2; return 1; }
-  [ -r "$KEY_FILE" ] || { echo "  Clé de service introuvable : $KEY_FILE" >&2; return 1; }
-  id="$(sed -n 's/^service_id:[[:space:]]*//p' "$KEY_FILE" | tr -d "\"'\r")"
-  key="$(sed -n 's/^service_key:[[:space:]]*//p' "$KEY_FILE" | tr -d "\"'\r")"
-  [ -n "$id" ] && [ -n "$key" ] || { echo "  Clé de service illisible : $KEY_FILE" >&2; return 1; }
-  # Clé et token passés à curl par l'entrée standard (-K -) : jamais visibles dans ps.
-  resp="$(printf 'user = "%s:%s"\n' "$id" "$key" | curl -fsS -K - -H 'Content-Type: application/json' -d '{"expiration": 600}' "$AUTH_URL/token")" || { echo "  Token refusé par wazo-auth ($AUTH_URL)." >&2; return 1; }
-  tok="$(printf '%s' "$resp" | tr -d '\n' | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-  [ -n "$tok" ] || { echo "  Réponse de wazo-auth sans token." >&2; return 1; }
+  local name ok=0
+  [ -n "$TOK" ] || get_token || return 1
   for name in "${regen[@]}"; do
     echo "• $name : régénération des fichiers de tous ses appareils…"
-    if printf 'header = "X-Auth-Token: %s"\n' "$tok" | curl -fsS -K - -X POST -H 'Content-Type: application/vnd.proformatique.provd+json' \
-         -d "{\"id\": \"$name\"}" "$PROVD_URL/pg_mgr/reload" >/dev/null; then
+    # provd ne répond qu'une fois les fichiers régénérés (app.py pg_reload).
+    if provd_api POST /pg_mgr/reload "{\"id\": \"$name\"}" >/dev/null; then
       echo "    OK"; ok=$((ok + 1))
     else echo "    ÉCHEC (provd $PROVD_URL)" >&2
     fi
   done
-  printf 'url = "%s/token/%s"\n' "$AUTH_URL" "$tok" | curl -fsS -K - -X DELETE >/dev/null 2>&1 || true  # révoque le token
   [ "$ok" -eq "${#regen[@]}" ]
+}
+
+# --sync-all : synchronise un par un les appareils Yealink configurés, tous
+# tenants (vérifié dans wazo-provd 15/12/2026 : GET /dev_mgr/devices?recurse=true
+# liste les sous-tenants du tenant du token ; POST /dev_mgr/synchronize
+# {"id"} = NOTIFY check-sync, répond 201 avant l'envoi et ignore les erreurs :
+# « demandé » ne garantit pas que l'appareil l'a reçu). Avec --dry-run : liste seulement.
+sync_devices() {
+  local py list n i=0 ok=0 ko=0 id mac model plugin
+  py="$(command -v python3 || true)"; [ -n "$py" ] || { echo "  python3 introuvable." >&2; return 1; }
+  [ -n "$TOK" ] || get_token || return 1
+  provd_api GET '/dev_mgr/devices?recurse=true' > "$TMP/devices.json" || { echo "  Liste des appareils refusée par provd ($PROVD_URL)." >&2; return 1; }
+  list="$TMP/devices.txt"
+  "$py" - "$TMP/devices.json" "$ONLY" "$SKIP_DECT" > "$list" <<'PYEOF' || { echo "  Liste des appareils illisible." >&2; return 1; }
+import sys, json, re, collections
+devs = json.load(open(sys.argv[1], encoding='utf-8'))['devices']
+only, skip_dect = sys.argv[2], sys.argv[3] == '1'
+per_tenant = collections.Counter()
+for d in devs:
+    plugin = d.get('plugin') or ''
+    if not plugin.startswith('wazo-yealink-') or (only and plugin != only) or not d.get('configured'):
+        continue
+    model = d.get('model') or '?'
+    if skip_dect and re.match(r'W\d', model):  # bases DECT : W70B, W80B, W90B, W75DM…
+        continue
+    per_tenant[d.get('tenant_uuid') or '?'] += 1
+    print(d['id'], d.get('mac') or '-', model, plugin)
+for t, c in sorted(per_tenant.items()):
+    print(f'  tenant {t} : {c} appareil(s)', file=sys.stderr)
+PYEOF
+  n="$(wc -l < "$list" | tr -d ' ')"
+  echo "  $n appareil(s) Yealink configuré(s)$( [ "$SKIP_DECT" -eq 1 ] && echo ', bases DECT exclues')."
+  if [ "$DRY" -eq 1 ]; then
+    sed 's/^[^ ]* /    /' "$list" | head -n 50
+    [ "$n" -gt 50 ] && echo "    … ($((n - 50)) autres)"
+    return 0
+  fi
+  [ "$n" -gt 0 ] || return 0
+  echo "  Un appareil par $SYNC_DELAY s, environ $(( (n * SYNC_DELAY + 59) / 60 )) min. Ctrl+C pour arrêter."
+  while read -r id mac model plugin; do
+    i=$((i + 1))
+    [ $((SECONDS - TOK_T)) -lt 3000 ] || get_token || return 1
+    if provd_api POST /dev_mgr/synchronize "{\"id\": \"$id\"}" >/dev/null; then
+      echo "  [$i/$n] demandé : $mac $model"; ok=$((ok + 1))
+    else echo "  [$i/$n] ÉCHEC : $mac $model ($plugin)" >&2; ko=$((ko + 1))
+    fi
+    [ "$i" -ge "$n" ] || sleep "$SYNC_DELAY"
+  done < "$list"
+  echo "  Synchronisation demandée : $ok, en échec : $ko."
+  echo "  Les appareils non connectés prendront la configuration à leur prochain démarrage."
+  [ "$ko" -eq 0 ]
 }
 
 for p in "${plugins[@]}"; do
@@ -210,19 +293,21 @@ if [ "$REGEN" -eq 2 ] && [ "$DRY" -eq 0 ]; then
 fi
 
 echo
+regen_ok=0
 if [ "$DRY" -eq 1 ]; then echo "Mode --dry-run : rien n'a été écrit."
 elif [ "$changed" -gt 0 ] || [ "$REGEN" -eq 2 ]; then
   echo "$changed template(s) modifié(s)."
-  regen_ok=0
   if [ "$REGEN" -ge 1 ] && [ ${#regen[@]} -gt 0 ]; then
     echo "Régénération des fichiers des appareils (${regen[*]}) :"
     regenerate && regen_ok=1
   fi
   echo
   echo "Étapes suivantes :"
-  if [ "$regen_ok" -eq 1 ]; then
+  if [ "$regen_ok" -eq 1 ] && [ "$SYNC" -eq 1 ]; then
+    echo "  1. Fichiers régénérés ; synchronisation des appareils ci-dessous (--sync-all)."
+  elif [ "$regen_ok" -eq 1 ]; then
     echo "  1. Fichiers régénérés. Les appareils les prennent à leur prochaine"
-    echo "     synchronisation (portail ou Astrea Admin Tools) ou au prochain provisionnement."
+    echo "     synchronisation (--sync-all, portail ou Astrea Admin Tools) ou au prochain provisionnement."
   else
     echo "  1. Régénérer les appareils : relancer ce script sans --no-regen, enregistrer dans"
     echo "     « Astrea Admin Tools », ou reconfigure + synchronize des appareils concernés."
@@ -230,4 +315,20 @@ elif [ "$changed" -gt 0 ] || [ "$REGEN" -eq 2 ]; then
   echo "  2. Contrôler un appareil : head -n 1 <plugin>/var/tftpboot/<mac>.cfg  (doit commencer par #!version)"
   echo "  3. Annuler : remettre la sauvegarde <template>.astrea-$STAMP puis relancer la régénération."
 else echo "Rien à modifier. Pour régénérer quand même les fichiers des appareils : --regen-all"
+fi
+
+# --sync-all : seulement si les fichiers des appareils sont à jour (sinon les
+# appareils reprendraient l'ancienne configuration).
+if [ "$SYNC" -eq 1 ]; then
+  echo
+  echo "Synchronisation des appareils (--sync-all) :"
+  if [ "$DRY" -eq 0 ] && [ "$changed" -gt 0 ] && [ "$regen_ok" -ne 1 ]; then
+    echo "  Annulée : templates modifiés mais fichiers non régénérés. Relancer avec --regen-all --sync-all." >&2
+    exit 1
+  fi
+  if [ "$DRY" -eq 0 ] && [ "$REGEN" -eq 2 ] && [ "$regen_ok" -ne 1 ]; then
+    echo "  Annulée : la régénération a échoué." >&2
+    exit 1
+  fi
+  sync_devices || exit 1
 fi

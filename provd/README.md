@@ -19,7 +19,7 @@ sudo bash astrea-provd.sh --dry-run
 sudo bash astrea-provd.sh
 ```
 
-SHA-256 de la version publiée : `d9938833a7c99633c335a9d57627a9b64476d8258aaa373a8078a7346955a692`
+SHA-256 de la version publiée : `8e9de6f12b4a553e19baf0cdef3ec5ab72ab3cb70a64237256764562d76600d5`
 
 Options :
 
@@ -30,6 +30,13 @@ Options :
 | `--remove` | Retire les blocs Astrea (retour aux templates sans Astrea) |
 | `--no-regen` | N'appelle pas la régénération des fichiers des appareils |
 | `--regen-all` | Régénère les fichiers de tous les appareils Yealink, même si aucun template n'a changé |
+| `--sync-all` | Puis synchronise un par un les appareils Yealink configurés, tous clients de la stack (avec `--dry-run` : liste seulement) |
+| `--sync-delay 5` | Secondes entre deux appareils (défaut 5) |
+| `--no-dect` | Ne synchronise pas les bases DECT (modèles W…) |
+
+Déployer tout de suite sur tous les appareils : `sudo bash astrea-provd.sh --dry-run --sync-all`
+(liste), puis `sudo bash astrea-provd.sh --regen-all --sync-all`, **hors heures d'ouverture** :
+un appareil peut redémarrer, une base DECT coupe alors ses combinés.
 
 Comportement :
 
@@ -39,7 +46,8 @@ Comportement :
 - sauvegarde horodatée de chaque template modifié (`<template>.astrea-AAAAMMJJ-HHMMSS`) ;
 - sans template personnalisé, copie d'abord celui du plugin (procédure Wazo) ;
 - abandonne si la première ligne du fichier change (l'appareil rejetterait sa configuration) ;
-- régénère ensuite les fichiers de tous les appareils des plugins modifiés, tous clients de la stack (API provd officielle `POST /pg_mgr/reload`, clé de service `wazo-provd-cli` de la stack, lisible par root seulement ; clé et token passés à curl sans apparaître dans `ps`) ; les appareils prennent leur nouveau fichier à leur prochaine synchronisation ou à leur prochain provisionnement ; en cas d'échec, le script indique la marche à suivre à la main.
+- régénère ensuite les fichiers de tous les appareils des plugins modifiés, tous clients de la stack (API provd officielle `POST /pg_mgr/reload`, clé de service `wazo-provd-cli` de la stack, lisible par root seulement ; clé et token passés à curl sans apparaître dans `ps`) ; les appareils prennent leur nouveau fichier à leur prochaine synchronisation ou à leur prochain provisionnement ; en cas d'échec, le script indique la marche à suivre à la main ;
+- `--sync-all` : liste les appareils (`GET /dev_mgr/devices?recurse=true`, nombre par client affiché) puis envoie à chacun une synchronisation (`POST /dev_mgr/synchronize`, NOTIFY SIP check-sync). provd répond avant l'envoi et ne remonte pas les erreurs : « demandé » ne prouve pas que l'appareil l'a reçu. Les appareils non connectés prennent leur configuration au prochain démarrage. Refusé si des templates ont changé sans régénération.
 
 Après installation, contrôler un appareil :
 `head -n 1 /var/lib/wazo-provd/plugins/<plugin>/var/tftpboot/<mac>.cfg` doit
